@@ -1,0 +1,22 @@
+name: Fly Deploy
+on:
+  push:
+    branches:
+      - demo    # 监听你的 demo 分支，每次 push 自动触发
+
+jobs:
+  deploy:
+    name: Deploy app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy to Fly.io
+        # 使用了你刚才给的文档里标准的 --remote-only 参数，在云端构建
+        run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{FlyV1 fm2_lJPECAAAAAAAFCb2xBBnSQE83cP5tFXlBInFYH40wrVodHRwczovL2FwaS5mbHkuaW8vdjGWAJLOABkjKR8Lk7lodHRwczovL2FwaS5mbHkuaW8vYWFhL3YxxDzvu/LZsbwC8Ax2lka3MMYJsduQ3czdoZTFLGr5WwA4Cx9lr6ycgilP1GlFOYo5HvHadBokwl/q+DRCeFrETpBAQDVRUsR+wuAFYBGVV8FB6KnZjgK39JGR62qN/fta9Ah7AovAICjxGzXQIkjARs6T7D85fWg3Ogom64vMelJPBqQyW5r92b57up7JTA2SlAORgc4BFSjTHwWRgqdidWlsZGVyH6J3Zx8BxCCoEpqMBLaVZNRFmz73PjDOH9vv+IMLGxv4FzJeHE+q3w==,fm2_lJPETpBAQDVRUsR+wuAFYBGVV8FB6KnZjgK39JGR62qN/fta9Ah7AovAICjxGzXQIkjARs6T7D85fWg3Ogom64vMelJPBqQyW5r92b57up7JTMQQg/lWQ2uMu1vSqygU9efFycO5aHR0cHM6Ly9hcGkuZmx5LmlvL2FhYS92MZgEks5qC8q2zwAAAAEmA+jUF84AGBVACpHOABgVQAzEEG5Rdh8p0QkR+HX2w2qC9mzEIBy7QSafC0Pf8pEPLW1i73dA2FlDrkbCD0MmJ61aFUka}}

@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "zone.jio.user",
+      "sha256_cert_fingerprints": [
+        "68:FC:FA:8A:ED:7D:62:FD:5B:A9:3C:B2:BD:C6:94:6F:79:A6:22:E9:51:9F:22:39:01:57:0B:6B:0B:AA:39:43"
+      ]
+    }
+  }
+]

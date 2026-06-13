@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Pull-to-Refresh Preview</title>
+<style>
+  body { background: #f1f5f9; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; font-family: sans-serif; gap: 32px; }
+  .label { font-size: 13px; color: #64748b; margin-top: -20px; }
+
+  /* pill container */
+  .pill {
+    width: 48px; height: 48px; border-radius: 50%;
+    background: rgba(15,23,42,0.80);
+    backdrop-filter: blur(8px);
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 14px rgba(0,0,0,0.25);
+  }
+
+  /* pulling state — arc stops at ~50% */
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .spinner-pulling { animation: none; }
+  .spinner-loading { animation: spin 0.7s linear infinite; }
+</style>
+</head>
+<body>
+
+<p style="font-size:15px;font-weight:600;color:#0f172a;">Pull-to-Refresh Indicator</p>
+
+<!-- Pulling state (partial arc) -->
+<div class="pill">
+  <svg class="spinner-pulling" viewBox="0 0 36 36" width="30" height="30" fill="none">
+    <defs>
+      <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%"   stop-color="#26C18E"/>
+        <stop offset="50%"  stop-color="#F5A623"/>
+        <stop offset="100%" stop-color="#3B7FE8"/>
+      </linearGradient>
+    </defs>
+    <circle cx="18" cy="18" r="14" stroke="rgba(255,255,255,0.15)" stroke-width="3"/>
+    <circle cx="18" cy="18" r="14" stroke="url(#g1)" stroke-width="3"
+            stroke-linecap="round" stroke-dasharray="66 22" stroke-dashoffset="17"/>
+  </svg>
+</div>
+<p class="label">下拉中（静止弧）</p>
+
+<!-- Loading state (spinning) -->
+<div class="pill">
+  <svg class="spinner-loading" viewBox="0 0 36 36" width="30" height="30" fill="none">
+    <defs>
+      <linearGradient id="g2" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%"   stop-color="#26C18E"/>
+        <stop offset="50%"  stop-color="#F5A623"/>
+        <stop offset="100%" stop-color="#3B7FE8"/>
+      </linearGradient>
+    </defs>
+    <circle cx="18" cy="18" r="14" stroke="rgba(255,255,255,0.15)" stroke-width="3"/>
+    <circle cx="18" cy="18" r="14" stroke="url(#g2)" stroke-width="3"
+            stroke-linecap="round" stroke-dasharray="66 22" stroke-dashoffset="17"/>
+  </svg>
+</div>
+<p class="label">松手后（旋转中）</p>
+
+</body>
+</html>

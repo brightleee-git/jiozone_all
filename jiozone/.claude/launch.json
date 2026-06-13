@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "jiozone",
+      "runtimeExecutable": "C:\\laragon\\bin\\nodejs\\node-v22\\npm.cmd",
+      "runtimeArgs": ["run", "dev"],
+      "port": 3000,
+      "env": {
+        "PATH": "C:\\laragon\\bin\\nodejs\\node-v22;${env:PATH}"
+      }
+    }
+  ]
+}

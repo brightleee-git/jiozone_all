@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "396393715680",
+    "project_id": "jiozone",
+    "storage_bucket": "jiozone.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:396393715680:android:5719a5ecc588b426b0fd85",
+        "android_client_info": {
+          "package_name": "zone.jio.merchant"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDA0n4ryvjesKa3w7xwY4OTSD0FaYH4F1w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:396393715680:android:7b4845e55f9df84fb0fd85",
+        "android_client_info": {
+          "package_name": "zone.jio.user"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDA0n4ryvjesKa3w7xwY4OTSD0FaYH4F1w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,947 @@
+// ============================================================
+// jio.zone — Prisma Schema v11
+// v9 changes:
+//   - ScenarioType: added CLOSED (merchant not open this hour)
+//   - MerchantHoliday: new table for ad-hoc closures
+//   - Merchant: added holidays relation
+// v10 changes:
+//   - Coupon: added sharerCommPct, slotDisabledUntil
+//   - MerchantSchedule: added promoEndsAt
+//   - Purchase: added sharerCommPct, platformFeePct, merchantPackageCode
+//   - User: added couponSlots
+// v11 changes:
+//   - MerchantUser: new table for staff accounts (OWNER/MANAGER/CASHIER)
+//   - MerchantUserRole: new enum
+//   - EventLog: lightweight append-only audit trail
+//   - Merchant: added merchantUsers relation
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ────────────────────────────────────────────────
+
+enum HalalStatus {
+  HALAL_MALAY_OWNER
+  HALAL_NON_MALAY_OWNER
+  NOT_HALAL
+}
+
+enum MerchantCategory {
+  FNB
+  RETAIL
+}
+
+enum MerchantStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REJECTED
+}
+
+enum PayoutMethod {
+  DUITNOW
+  BANK_TRANSFER
+}
+
+enum UserTier {
+  STARTER
+  BRONZE
+  SILVER
+  GOLD
+  PLATINUM
+}
+
+enum CouponStatus {
+  ACTIVE
+  USED
+  EXPIRED
+  TRANSFERRED
+}
+
+enum TransactionType {
+  CREDIT_TOPUP
+  REFERRAL_REWARD
+  SERVICE_FEE
+  REFERRAL_EARNED
+  // Legacy — kept for backwards compatibility
+  COMMISSION_PAID
+  PLATFORM_FEE
+}
+
+enum PlanStatus {
+  ACTIVE
+  DEPRECATED
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+enum AdminRole {
+  ADMIN
+  SUPERADMIN
+}
+
+enum MerchantUserRole {
+  OWNER    // full access — settings, reports, staff management, credit
+  MANAGER  // confirm sales + view reports, no settings
+  CASHIER  // confirm sales only
+}
+
+// Scenario types — used in schedule grid and discount matrix
+// PEAK   = busy period, low/no discount
+// NORMAL = regular hours
+// QUIET  = slow period, higher discount to attract customers
+// CLOSED = not open this hour (scan rejected)
+enum ScenarioType {
+  PEAK
+  NORMAL
+  QUIET
+  CLOSED
+}
+
+// Where the discount came from — for reporting
+enum DiscountSource {
+  SCENARIO_MATRIX  // from VIP tier × scenario
+  COUPON           // user used a coupon
+  NONE             // check-in only, no discount
+}
+
+// ─── Admin ────────────────────────────────────────────────
+
+model Admin {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  name         String
+  role         AdminRole @default(ADMIN)
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  statusLogs       MerchantStatusLog[]
+  cancelledSubs    MerchantSubscription[] @relation("CancelledBy")
+  invoicesApproved Invoice[]              @relation("InvoiceApprovedBy")
+
+  @@map("admins")
+}
+
+// ─── Subscription Plans ───────────────────────────────────
+
+model SubscriptionPlan {
+  id                String     @id @default(uuid())
+  name              String
+  code              String     @unique
+  country           String     @default("MY")
+  currency          String     @default("MYR")
+  durationDays      Int        @map("duration_days")
+  priceMyr          Decimal    @default(0) @map("price_myr") @db.Decimal(10, 2)
+  couponSharing     Boolean    @default(false) @map("coupon_sharing")
+  vipCoupons        Boolean    @default(false) @map("vip_coupons")
+  birthdayCampaign  Boolean    @default(false) @map("birthday_campaign")
+  horoscopeCampaign Boolean    @default(false) @map("horoscope_campaign")
+  consumerReports   Boolean    @default(false) @map("consumer_reports")
+  maxVipTiers       Int        @default(0) @map("max_vip_tiers")
+  descriptionEn     String?    @map("description_en")
+  isDefaultTrial    Boolean    @default(false) @map("is_default_trial")
+  status            PlanStatus @default(ACTIVE)
+  createdAt         DateTime   @default(now()) @map("created_at")
+
+  subscriptions MerchantSubscription[]
+  merchants     Merchant[]
+
+  @@index([country])
+  @@map("subscription_plans")
+}
+
+// ─── Merchant Subscriptions ───────────────────────────────
+
+model MerchantSubscription {
+  id            String             @id @default(uuid())
+  merchantId    String             @map("merchant_id")
+  planId        String             @map("plan_id")
+  status        SubscriptionStatus @default(TRIALING)
+  startsAt      DateTime           @default(now()) @map("starts_at")
+  expiresAt     DateTime           @map("expires_at")
+  cancelledAt   DateTime?          @map("cancelled_at")
+  cancelledById String?            @map("cancelled_by")
+  cancelReason  String?            @map("cancel_reason")
+  renewedFromId String?            @map("renewed_from_id")
+  createdAt     DateTime           @default(now()) @map("created_at")
+
+  merchant    Merchant               @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  plan        SubscriptionPlan       @relation(fields: [planId], references: [id])
+  cancelledBy Admin?                 @relation("CancelledBy", fields: [cancelledById], references: [id])
+  renewedFrom MerchantSubscription?  @relation("RenewalChain", fields: [renewedFromId], references: [id])
+  renewals    MerchantSubscription[] @relation("RenewalChain")
+
+  @@index([merchantId])
+  @@index([expiresAt])
+  @@index([status])
+  @@index([merchantId, status])
+  @@map("merchant_subscriptions")
+}
+
+// ─── Merchants ────────────────────────────────────────────
+
+model Merchant {
+  id                   String           @id @default(uuid())
+  email                String           @unique
+  passwordHash         String           @map("password_hash")
+  resetPasswordToken   String?          @unique
+  resetPasswordExpires DateTime?
+  slug                 String           @unique
+  storeName            String           @map("store_name")
+  storeNameZh          String?          @map("store_name_zh")
+  storeNameMs          String?          @map("store_name_ms")
+  category             MerchantCategory
+  subCategory          String?          @map("sub_category")
+  contactNumber        String           @map("contact_number")
+  whatsappNumber       String?          @map("whatsapp_number")
+  address              String
+  country              String           @default("MY")
+  state                String?
+  city                 String           @default("Mount Austin, Johor Bahru")
+  latitude             Float?
+  longitude            Float?
+  descriptionEn        String?          @map("description_en")
+  descriptionZh        String?          @map("description_zh")
+  descriptionMs        String?          @map("description_ms")
+  businessHours        String?          @map("business_hours")
+  halalStatus          HalalStatus      @map("halal_status")
+  status               MerchantStatus   @default(PENDING)
+  payoutMethod         PayoutMethod     @map("payout_method")
+  duitnowId            String?          @map("duitnow_id")
+  bankName             String?          @map("bank_name")
+  bankAccountNo        String?          @map("bank_account_no")
+  bankAccountName      String?          @map("bank_account_name")
+  currency             String           @default("MYR")
+  timezone             String           @default("Asia/Kuala_Lumpur")
+  creditBalance        Decimal          @default(0) @map("credit_balance") @db.Decimal(10, 2)
+  lowCreditAlert       Decimal          @default(50) @map("low_credit_alert") @db.Decimal(10, 2)
+  defaultDiscount      Int              @default(10) @map("default_discount")
+  groupId              String?          @map("group_id")
+  currentPlanId        String?          @map("current_plan_id")
+  planExpiresAt        DateTime?        @map("plan_expires_at")
+  preferredLang        String           @default("en") @map("preferred_lang")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  updatedAt            DateTime         @updatedAt @map("updated_at")
+
+  currentPlan        SubscriptionPlan?        @relation(fields: [currentPlanId], references: [id])
+  subscriptions      MerchantSubscription[]
+  photos             MerchantPhoto[]
+  discountRules      DiscountRule[]
+  customers          MerchantCustomer[]
+  vipTiers           MerchantVipTier[]
+  scenarios          MerchantScenario[]
+  schedule           MerchantSchedule[]
+  discountMatrix     MerchantDiscountMatrix[]
+  holidays           MerchantHoliday[]        // v9: ad-hoc closures
+  menuCategories     MenuCategory[]
+  notifications      Notification[]
+  creditTopups       CreditTopup[]
+  creditTransactions CreditTransaction[]
+  statusLogs         MerchantStatusLog[]
+  coupons            Coupon[]
+  purchases          Purchase[]
+  invoices           Invoice[]
+  likes              MerchantLike[]
+  pendingScans       PendingScan[]
+  merchantUsers      MerchantUser[]           // v11: staff accounts
+
+  @@index([city])
+  @@index([status])
+  @@index([halalStatus])
+  @@index([country])
+  @@map("merchants")
+}
+
+// ─── Merchant Status Log ──────────────────────────────────
+
+model MerchantStatusLog {
+  id         String          @id @default(uuid())
+  merchantId String          @map("merchant_id")
+  adminId    String?         @map("admin_id")
+  fromStatus MerchantStatus? @map("from_status")
+  toStatus   MerchantStatus  @map("to_status")
+  reason     String?
+  createdAt  DateTime        @default(now()) @map("created_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  admin    Admin?   @relation(fields: [adminId], references: [id])
+
+  @@index([merchantId])
+  @@map("merchant_status_log")
+}
+
+// ─── Merchant Users ───────────────────────────────────────
+// Staff accounts for a merchant. The owner account created during
+// registration is auto-migrated as the first OWNER MerchantUser.
+//
+// Roles:
+//   OWNER   — full access (settings, reports, staff, credit)
+//   MANAGER — confirm sales + view reports
+//   CASHIER — confirm sales only
+//
+// Session carries: merchantUserId, merchantId, role
+// All API routes check role, not just merchantId.
+//
+// Multi-branch: each branch is a separate Merchant with same groupId.
+// Future: MerchantUser can be linked to multiple merchants (many-to-many).
+
+model MerchantUser {
+  id                   String           @id @default(uuid())
+  merchantId           String           @map("merchant_id")
+  email                String
+  passwordHash         String           @map("password_hash")
+  resetPasswordToken   String?          @unique @map("reset_password_token")
+  resetPasswordExpires DateTime?        @map("reset_password_expires")
+  name                 String
+  role                 MerchantUserRole @default(CASHIER)
+  isActive             Boolean          @default(true) @map("is_active")
+  lastLoginAt          DateTime?        @map("last_login_at")
+  fcmToken             String?          @map("fcm_token")
+  appleId              String?          @unique @map("apple_id")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  updatedAt            DateTime         @updatedAt @map("updated_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@unique([merchantId, email])
+  @@index([merchantId])
+  @@index([email])
+  @@map("merchant_users")
+}
+
+// ─── Merchant Photos ──────────────────────────────────────
+
+model MerchantPhoto {
+  id         String   @id @default(uuid())
+  merchantId String   @map("merchant_id")
+  url        String
+  type       String   @default("GALLERY")
+  isCover    Boolean  @default(false) @map("is_cover")
+  order      Int      @default(0)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@index([merchantId])
+  @@map("merchant_photos")
+}
+
+// ─── Discount Rules (Legacy) ──────────────────────────────
+
+model DiscountRule {
+  id         String   @id @default(uuid())
+  merchantId String   @map("merchant_id")
+  dayOfWeek  Int?     @map("day_of_week")
+  timeStart  String?  @map("time_start")
+  timeEnd    String?  @map("time_end")
+  discount   Int
+  itemScope  String?  @map("item_scope")
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@index([merchantId])
+  @@map("discount_rules")
+}
+
+// ─── Merchant Scenarios ───────────────────────────────────
+
+model MerchantScenario {
+  id           String       @id @default(uuid())
+  merchantId   String       @map("merchant_id")
+  scenarioType ScenarioType @map("scenario_type")
+  label        String?
+  isActive     Boolean      @default(true) @map("is_active")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@unique([merchantId, scenarioType])
+  @@index([merchantId])
+  @@map("merchant_scenarios")
+}
+
+// ─── Merchant Schedule ────────────────────────────────────
+// Visual weekly grid — each row = one hour slot in one day.
+// scheduleType: WEEKDAY (Mon-Fri) | WEEKEND_PH (Sat, Sun, PH)
+// dayOfWeek:    1=Mon 2=Tue 3=Wed 4=Thu 5=Fri (WEEKDAY)
+//               6=Sat 0=Sun 99=PH              (WEEKEND_PH)
+// hourSlot:     0-23
+// scenarioType: PEAK | NORMAL | QUIET | CLOSED (v9)
+//
+// CLOSED = merchant not open → scan rejected at this hour
+// At scan time: if scenarioType == CLOSED → reject with "store closed"
+
+model MerchantSchedule {
+  id           String       @id @default(uuid())
+  merchantId   String       @map("merchant_id")
+  scheduleType String       @map("schedule_type")
+  dayOfWeek    Int          @map("day_of_week")
+  hourSlot     Int          @map("hour_slot")
+  scenarioType ScenarioType @map("scenario_type")
+  // Optional limited-time promo. When set and now() > promoEndsAt,
+  // this slot reverts to NORMAL for new coupon generation.
+  // Already-issued coupons are unaffected (snapshot at claim time).
+  promoEndsAt  DateTime?    @map("promo_ends_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@unique([merchantId, scheduleType, dayOfWeek, hourSlot])
+  @@index([merchantId, scheduleType, dayOfWeek, hourSlot])
+  @@map("merchant_schedule")
+}
+
+// ─── Merchant Holidays ────────────────────────────────────
+// Ad-hoc closures: single dates when merchant is unexpectedly closed.
+// At scan time: check this table for today's date → reject if found.
+// Separate from schedule so merchant doesn't need to edit weekly grid.
+
+model MerchantHoliday {
+  id         String   @id @default(uuid())
+  merchantId String   @map("merchant_id")
+  date       DateTime @db.Date         // just the date, no time
+  reasonEn   String?  @map("reason_en")
+  reasonZh   String?  @map("reason_zh")
+  reasonMs   String?  @map("reason_ms")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@unique([merchantId, date])
+  @@index([merchantId, date])  // fast lookup at scan time
+  @@map("merchant_holidays")
+}
+
+// ─── Merchant Discount Matrix ─────────────────────────────
+
+model MerchantDiscountMatrix {
+  id         String  @id @default(uuid())
+  merchantId String  @map("merchant_id")
+  vipTierId  String? @map("vip_tier_id")
+  peakPct    Int     @default(0) @map("peak_pct")
+  normalPct  Int     @default(0) @map("normal_pct")
+  quietPct   Int     @default(0) @map("quiet_pct")
+
+  merchant Merchant         @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  vipTier  MerchantVipTier? @relation(fields: [vipTierId], references: [id])
+
+  @@unique([merchantId, vipTierId])
+  @@index([merchantId, vipTierId])
+  @@map("merchant_discount_matrix")
+}
+
+// ─── Merchant VIP Tiers ───────────────────────────────────
+
+model MerchantVipTier {
+  id                 String   @id @default(uuid())
+  merchantId         String   @map("merchant_id")
+  tierLevel          Int      @map("tier_level")
+  tierName           String   @map("tier_name")
+  tierNameZh         String?  @map("tier_name_zh")
+  tierNameMs         String?  @map("tier_name_ms")
+  minVisits          Int      @default(0) @map("min_visits")
+  minSpent           Decimal  @default(0) @map("min_spent") @db.Decimal(10, 2)
+  monthlyCouponQuota Int      @default(1) @map("monthly_coupon_quota")
+  couponDiscountPct  Int      @default(0) @map("coupon_discount_pct")
+  canTransfer        Boolean  @default(true) @map("can_transfer")
+  canSell            Boolean  @default(false) @map("can_sell")
+  isActive           Boolean  @default(true) @map("is_active")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  merchant       Merchant                 @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  customers      MerchantCustomer[]
+  discountMatrix MerchantDiscountMatrix[]
+
+  @@unique([merchantId, tierLevel])
+  @@index([merchantId])
+  @@map("merchant_vip_tiers")
+}
+
+// ─── Merchant Customers ───────────────────────────────────
+
+model MerchantCustomer {
+  id         String    @id @default(uuid())
+  merchantId String    @map("merchant_id")
+  userId     String    @map("user_id")
+  vipTierId  String?   @map("vip_tier_id")
+  visitCount Int       @default(0) @map("visit_count")
+  totalSpent Decimal   @default(0) @map("total_spent") @db.Decimal(10, 2)
+  firstVisit DateTime? @map("first_visit")
+  lastVisit  DateTime? @map("last_visit")
+  isVip      Boolean   @default(false) @map("is_vip")
+  vipSince   DateTime? @map("vip_since")
+  notes      String?
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  merchant Merchant         @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  user     User             @relation(fields: [userId], references: [id])
+  vipTier  MerchantVipTier? @relation(fields: [vipTierId], references: [id])
+
+  @@unique([merchantId, userId])
+  @@index([userId])
+  @@index([isVip])
+  @@index([lastVisit])
+  @@index([merchantId, userId])
+  @@map("merchant_customers")
+}
+
+// ─── Menu ─────────────────────────────────────────────────
+
+model MenuCategory {
+  id         String   @id @default(uuid())
+  merchantId String   @map("merchant_id")
+  nameEn     String   @map("name_en")
+  nameZh     String?  @map("name_zh")
+  nameMs     String?  @map("name_ms")
+  order      Int      @default(0)
+  isVipOnly  Boolean  @default(false) @map("is_vip_only")
+  isActive   Boolean  @default(true) @map("is_active")
+
+  merchant Merchant   @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  items    MenuItem[]
+
+  @@index([merchantId])
+  @@map("menu_categories")
+}
+
+model MenuItem {
+  id             String   @id @default(uuid())
+  merchantId     String   @map("merchant_id")
+  categoryId     String   @map("category_id")
+  nameEn         String   @map("name_en")
+  nameZh         String?  @map("name_zh")
+  nameMs         String?  @map("name_ms")
+  descriptionEn  String?  @map("description_en")
+  descriptionZh  String?  @map("description_zh")
+  imageUrl       String?  @map("image_url")
+  price          Decimal  @db.Decimal(10, 2)
+  vipPrice       Decimal? @map("vip_price") @db.Decimal(10, 2)
+  isAvailable    Boolean  @default(true) @map("is_available")
+  isVipOnly      Boolean  @default(false) @map("is_vip_only")
+  minVipTier     Int?     @map("min_vip_tier")
+  stockLimit     Int?     @map("stock_limit")
+  stockRemaining Int?     @map("stock_remaining")
+  order          Int      @default(0)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  category MenuCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@index([merchantId])
+  @@index([categoryId])
+  @@index([isAvailable])
+  @@map("menu_items")
+}
+
+// ─── Users ────────────────────────────────────────────────
+
+model User {
+  id                   String    @id @default(uuid())
+  email                String?   @unique
+  phone                String?   @unique
+  name                 String?
+  avatarUrl            String?   @map("avatar_url")
+  googleId             String?   @unique @map("google_id")
+  facebookId           String?   @unique @map("facebook_id")
+  appleId              String?   @unique @map("apple_id")
+  passwordHash         String?   @map("password_hash")
+  resetPasswordToken   String?   @unique @map("reset_password_token")
+  resetPasswordExpires DateTime? @map("reset_password_expires")
+  tier                 UserTier  @default(STARTER)
+  totalSpent           Decimal   @default(0) @map("total_spent") @db.Decimal(10, 2)
+  rewardsWallet        Decimal   @default(0) @map("rewards_wallet") @db.Decimal(10, 2)
+  country              String    @default("MY")
+  currency             String    @default("MYR")
+  timezone             String    @default("Asia/Kuala_Lumpur")
+  // Coupon slot system (v10)
+  // Max simultaneous active coupon slots. Follows tier:
+  // Starter=2, Bronze=3, Silver=4, Gold=5, Platinum=6
+  // Updated on tier upgrade. Never decremented.
+  couponSlots          Int       @default(2) @map("coupon_slots")
+  birthday             DateTime? @map("birthday") @db.Date
+  fcmToken             String?   @map("fcm_token")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  merchantCustomers MerchantCustomer[]
+  purchases         Purchase[]
+  couponsShared     Coupon[]         @relation("CouponSharer")
+  couponsBought     Coupon[]         @relation("CouponBuyer")
+  couponTransfers   CouponTransfer[] @relation("CouponTransferFrom")
+  couponReceived    CouponTransfer[] @relation("CouponTransferTo")
+  notifications     Notification[]
+  likedMerchants    MerchantLike[]
+  pendingScans      PendingScan[]
+
+  @@index([tier])
+  @@map("users")
+}
+
+// ─── Merchant Likes ───────────────────────────────────────
+
+model MerchantLike {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  merchantId String   @map("merchant_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, merchantId])
+  @@index([userId])
+  @@index([merchantId])
+  @@map("merchant_likes")
+}
+
+// ─── Coupons ──────────────────────────────────────────────
+
+model Coupon {
+  id               String       @id @default(uuid())
+  code             String       @unique @default(uuid())
+  merchantId       String       @map("merchant_id")
+  sharerId         String       @map("sharer_id")
+  buyerId          String?      @map("buyer_id")
+  discountPct      Int          @map("discount_pct")
+  // Snapshot: sharer's commission % at the time buyer claimed this coupon.
+  // User tier can change later — this locks in what the sharer earned.
+  sharerCommPct    Decimal      @default(0) @map("sharer_comm_pct") @db.Decimal(5, 2)
+  status           CouponStatus @default(ACTIVE)
+  expiresAt        DateTime     @map("expires_at")
+  usedAt           DateTime?    @map("used_at")
+  source           String       @default("SHARE_REFERRAL")
+  isTransferable   Boolean      @default(true) @map("is_transferable")
+  isSellable       Boolean      @default(false) @map("is_sellable")
+  faceValue        Decimal?     @map("face_value") @db.Decimal(10, 2)
+  originalHolderId String?      @map("original_holder_id")
+  menuItemId       String?      @map("menu_item_id")
+  scope            String       @default("STOREWIDE")
+  // Slot penalty (v10): set when coupon expires unused = expiresAt + delayDays
+  // During this period, slot counts as occupied. NULL = no penalty.
+  slotDisabledUntil DateTime?   @map("slot_disabled_until")
+  // Share claim tracking (v10): how many people can claim from this share link
+  shareClaimLimit   Int         @default(1) @map("share_claim_limit")
+  shareClaimedCount Int         @default(0) @map("share_claimed_count")
+  // Per-period discount snapshots (v13): locked in at claim time so redemption
+  // always uses the rate that was advertised, not whatever merchant changes later.
+  // NULL on coupons claimed before v13 — fall back to merchant's current settings.
+  peakPct          Int?         @map("peak_pct")
+  normalPct        Int?         @map("normal_pct")
+  quietPct         Int?         @map("quiet_pct")
+  createdAt        DateTime     @default(now()) @map("created_at")
+
+  merchant     Merchant         @relation(fields: [merchantId], references: [id])
+  sharer       User             @relation("CouponSharer", fields: [sharerId], references: [id])
+  buyer        User?            @relation("CouponBuyer", fields: [buyerId], references: [id])
+  purchase     Purchase?
+  transfers    CouponTransfer[]
+  pendingScans PendingScan[]
+
+  @@index([merchantId])
+  @@index([sharerId])
+  @@index([buyerId])
+  @@index([code])
+  @@index([status])
+  @@index([expiresAt])
+  @@map("coupons")
+}
+
+// ─── Coupon Transfers ─────────────────────────────────────
+
+model CouponTransfer {
+  id             String    @id @default(uuid())
+  couponId       String    @map("coupon_id")
+  fromUserId     String    @map("from_user_id")
+  toUserId       String    @map("to_user_id")
+  transferType   String    @map("transfer_type")
+  agreedPrice    Decimal?  @map("agreed_price") @db.Decimal(10, 2)
+  platformFeePct Decimal?  @map("platform_fee_pct") @db.Decimal(5, 2)
+  platformFeeAmt Decimal?  @map("platform_fee_amt") @db.Decimal(10, 2)
+  vipPayoutAmt   Decimal?  @map("vip_payout_amt") @db.Decimal(10, 2)
+  status         String    @default("PENDING")
+  confirmedAt    DateTime? @map("confirmed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  coupon   Coupon @relation(fields: [couponId], references: [id])
+  fromUser User   @relation("CouponTransferFrom", fields: [fromUserId], references: [id])
+  toUser   User   @relation("CouponTransferTo", fields: [toUserId], references: [id])
+
+  @@index([couponId])
+  @@index([fromUserId])
+  @@index([toUserId])
+  @@index([status])
+  @@map("coupon_transfers")
+}
+
+// ─── Purchases ────────────────────────────────────────────
+
+model Purchase {
+  id             String   @id @default(uuid())
+  merchantId     String   @map("merchant_id")
+  userId         String   @map("user_id")
+  couponId       String?  @unique @map("coupon_id")
+  amount         Decimal  @db.Decimal(10, 2)
+  discountPct    Int      @map("discount_pct")
+  discountAmt    Decimal  @map("discount_amt") @db.Decimal(10, 2)
+  finalAmount    Decimal  @map("final_amount") @db.Decimal(10, 2)
+  originalAmount Decimal? @map("original_amount") @db.Decimal(10, 2)
+  referralReward Decimal? @map("referrer_commission") @db.Decimal(10, 2)
+  serviceFee     Decimal? @map("platform_fee") @db.Decimal(10, 2)
+  merchantNet    Decimal? @map("merchant_net") @db.Decimal(10, 2)
+  scanType       String   @default("COUPON") @map("scan_type")
+  scanCode       String   @unique @map("scan_code")
+  notes          String?
+  confirmedAt    DateTime @default(now()) @map("confirmed_at")
+  scenarioType     ScenarioType?  @map("scenario_type")
+  discountSource   DiscountSource @default(NONE) @map("discount_source")
+  vipTierId        String?        @map("vip_tier_id")
+  isOverride       Boolean        @default(false) @map("is_override")
+  originalScenario ScenarioType?  @map("original_scenario")
+  // Audit snapshots — for reporting, dispute resolution, and accounting.
+  // sharerCommPct    : copied from coupon.sharerCommPct (locked at claim time)
+  // platformFeePct   : live at confirm time (follows current merchant plan)
+  // merchantPackageCode : plan code at confirm time (e.g. "FREE_TRIAL", "STANDARD")
+  sharerCommPct       Decimal? @map("sharer_comm_pct") @db.Decimal(5, 2)
+  platformFeePct      Decimal? @map("platform_fee_pct") @db.Decimal(5, 2)
+  merchantPackageCode String?  @map("merchant_package_code")
+  confirmedBy         String?  @map("confirmed_by")   // MerchantUser.id who confirmed
+
+  merchant           Merchant            @relation(fields: [merchantId], references: [id])
+  user               User                @relation(fields: [userId], references: [id])
+  coupon             Coupon?             @relation(fields: [couponId], references: [id])
+  creditTransactions CreditTransaction[]
+
+  @@index([merchantId])
+  @@index([userId])
+  @@index([confirmedAt])
+  @@index([scanType])
+  @@index([merchantId, confirmedAt(sort: Desc)])
+  @@index([merchantId, scenarioType])
+  @@index([merchantId, discountSource])
+  @@map("purchases")
+}
+
+// ─── Invoice Sequence ─────────────────────────────────────
+
+model InvoiceSequence {
+  year    Int    @id
+  lastSeq BigInt @map("last_seq")
+
+  @@map("invoice_sequences")
+}
+
+// ─── Invoices ─────────────────────────────────────────────
+
+model Invoice {
+  id             String    @id @default(uuid())
+  invoiceNo      String    @unique @map("invoice_no")
+  merchantId     String    @map("merchant_id")
+  type           String    @map("type")
+  refId          String?   @map("ref_id")
+  subtotal       Decimal   @db.Decimal(10, 2)
+  transactionFee Decimal   @default(0) @map("transaction_fee") @db.Decimal(10, 2)
+  total          Decimal   @db.Decimal(10, 2)
+  currency       String    @default("MYR")
+  paymentMethod  String    @map("payment_method")
+  paymentStatus  String    @default("PENDING") @map("payment_status")
+  paidAt         DateTime? @map("paid_at")
+  receiptUrl     String?   @map("receipt_url")
+  bankRef        String?   @map("bank_ref")
+  gatewayRef     String?   @map("gateway_ref")
+  gatewayStatus  String?   @map("gateway_status")
+  gatewayPayload Json?     @map("gateway_payload")
+  approvedBy     String?   @map("approved_by")
+  approvedAt     DateTime? @map("approved_at")
+  rejectedReason String?   @map("rejected_reason")
+  notes          String?
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  merchant    Merchant     @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  admin       Admin?       @relation("InvoiceApprovedBy", fields: [approvedBy], references: [id])
+  creditTopup CreditTopup? @relation("InvoiceCreditTopup")
+
+  @@index([merchantId])
+  @@index([type])
+  @@index([paymentStatus])
+  @@index([createdAt(sort: Desc)])
+  @@map("invoices")
+}
+
+// ─── Credit Topups ────────────────────────────────────────
+
+model CreditTopup {
+  id             String       @id @default(uuid())
+  merchantId     String       @map("merchant_id")
+  invoiceId      String?      @unique @map("invoice_id")
+  amount         Decimal      @db.Decimal(10, 2)
+  creditAdded    Decimal      @map("credit_added") @db.Decimal(10, 2)
+  payoutMethod   PayoutMethod @map("payout_method")
+  gateway        String       @default("OFFLINE")
+  receiptUrl     String?      @map("receipt_url")
+  bankRef        String?      @map("bank_ref")
+  reference      String?
+  gatewayRef     String?      @map("gateway_ref")
+  gatewayPayload Json?        @map("gateway_payload")
+  status         String       @default("PENDING")
+  rejectedReason String?      @map("rejected_reason")
+  approvedBy     String?      @map("approved_by")
+  approvedAt     DateTime?    @map("approved_at")
+  confirmedAt    DateTime?    @map("confirmed_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id])
+  invoice  Invoice? @relation("InvoiceCreditTopup", fields: [invoiceId], references: [id])
+
+  @@index([merchantId])
+  @@index([status])
+  @@index([createdAt(sort: Desc)])
+  @@map("credit_topups")
+}
+
+// ─── Credit Transactions ──────────────────────────────────
+
+model CreditTransaction {
+  id          String          @id @default(uuid())
+  merchantId  String?         @map("merchant_id")
+  userId      String?         @map("user_id")
+  purchaseId  String?         @map("purchase_id")
+  type        TransactionType
+  amount      Decimal         @db.Decimal(10, 2)
+  description String?
+  createdAt   DateTime        @default(now()) @map("created_at")
+
+  merchant Merchant? @relation(fields: [merchantId], references: [id])
+  purchase Purchase? @relation(fields: [purchaseId], references: [id])
+
+  @@index([merchantId])
+  @@index([userId])
+  @@index([type])
+  @@index([createdAt])
+  @@index([merchantId, createdAt(sort: Desc)])
+  @@map("credit_transactions")
+}
+
+// ─── Notifications ────────────────────────────────────────
+
+model Notification {
+  id         String    @id @default(uuid())
+  merchantId String?   @map("merchant_id")
+  userId     String?   @map("user_id")
+  type       String
+  titleEn    String    @map("title_en")
+  titleZh    String?   @map("title_zh")
+  bodyEn     String    @map("body_en")
+  bodyZh     String?   @map("body_zh")
+  actionUrl  String?   @map("action_url")
+  isRead     Boolean   @default(false) @map("is_read")
+  readAt     DateTime? @map("read_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  merchant Merchant? @relation(fields: [merchantId], references: [id])
+  user     User?     @relation(fields: [userId], references: [id])
+
+  @@index([merchantId])
+  @@index([userId])
+  @@index([isRead])
+  @@map("notifications")
+}
+
+// ─── Pending Scans ────────────────────────────────────────
+
+model PendingScan {
+  id          String    @id @default(uuid())
+  merchantId  String    @map("merchant_id")
+  userId      String    @map("user_id")
+  couponId    String?   @map("coupon_id")
+  status      String    @default("PENDING")
+  amount      Decimal?  @db.Decimal(10, 2)
+  notes       String?
+  purchaseId  String?   @map("purchase_id")
+  expiresAt   DateTime  @default(dbgenerated("(NOW() + INTERVAL '10 minutes')")) @map("expires_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  confirmedAt DateTime? @map("confirmed_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  coupon   Coupon?  @relation(fields: [couponId], references: [id])
+
+  @@index([merchantId, status])
+  @@index([userId, status])
+  @@index([expiresAt])
+  @@map("pending_scans")
+}
+
+// ─── Event Log ────────────────────────────────────────────
+// Lightweight immutable audit trail for all significant business events.
+// No foreign keys — pure append-only log. Safe to archive+delete old rows.
+//
+// entityType : 'COUPON' | 'PURCHASE' | 'USER' | 'MERCHANT' | 'CREDIT' | 'MERCHANT_USER'
+// event      : e.g. 'COUPON_CLAIMED' | 'COUPON_USED' | 'COUPON_EXPIRED'
+//              'PURCHASE_CONFIRMED' | 'TIER_UPGRADED' | 'PLAN_CHANGED'
+//              'STAFF_ADDED' | 'STAFF_ROLE_CHANGED' | 'CREDIT_TOPPED_UP'
+// actorType  : who triggered — 'USER' | 'MERCHANT' | 'MERCHANT_USER' | 'ADMIN' | 'SYSTEM'
+// payload    : lightweight JSON snapshot of relevant fields at event time
+
+model EventLog {
+  id         String   @id @default(uuid())
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id")
+  event      String
+  actorType  String?  @map("actor_type")
+  actorId    String?  @map("actor_id")
+  payload    Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([entityType, entityId])
+  @@index([event])
+  @@index([actorId])
+  @@index([createdAt])
+  @@map("event_logs")
+}
+
+// ─── Lookups ──────────────────────────────────────────────
+// type = 'PUBLIC_HOLIDAY'     : code = 'YYYY-MM-DD'
+// type = 'DEFAULT_SCHEDULE'   : code = 'WEEKDAY' | 'WEEKEND_PH', name = JSON
+//   → JSON shape: { "0": "CLOSED", "7": "QUIET", "12": "PEAK", ... }
+//   → unspecified hours default to NORMAL
+//   → seeded to new merchants on registration
+// type = 'SUBCATEGORY', 'STATE', 'CITY'
+
+model Lookup {
+  id         String  @id @default(uuid())
+  type       String
+  code       String
+  parentCode String? @map("parent_code")
+  country    String  @default("MY")
+  lang       String  @default("en")
+  name       String
+  sortOrder  Int     @default(0) @map("sort_order")
+  isActive   Boolean @default(true) @map("is_active")
+
+  @@unique([type, code, country, lang])
+  @@index([type])
+  @@index([type, lang])
+  @@index([type, parentCode, lang])
+  @@index([country])
+  @@index([type, country, isActive])
+  @@map("lookups")
+}

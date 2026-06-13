@@ -1,0 +1,19 @@
+// ============================================================
+// UPDATE these specific keys in your en.ts / zh.ts / ms.ts
+// (replace the existing creditUploadReceipt keys)
+// ============================================================
+
+// ── en.ts ────────────────────────────────────────────────────
+// creditUploadReceipt:   'Upload Transfer Receipt',
+// creditUploadHint:      'Photo or PDF · Max 20 MB · Large photos auto-compressed',
+// creditClickToUpload:   'Tap to upload photo or PDF',
+
+// ── zh.ts ────────────────────────────────────────────────────
+// creditUploadReceipt:   '上传转账收据',
+// creditUploadHint:      '照片或 PDF · 最大 20 MB · 大图自动压缩',
+// creditClickToUpload:   '点击上传照片或 PDF',
+
+// ── ms.ts ────────────────────────────────────────────────────
+// creditUploadReceipt:   'Muat Naik Resit Pindahan',
+// creditUploadHint:      'Foto atau PDF · Maks 20 MB · Foto besar dimampatkan otomatis',
+// creditClickToUpload:   'Ketik untuk muat naik foto atau PDF',

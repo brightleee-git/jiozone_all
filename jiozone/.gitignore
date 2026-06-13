@@ -1,0 +1,10 @@
+node_modules/
+.next/
+.env.local
+.env
+*.log
+public/uploads/
+*.tar.gz
+*.tar
+*.zip
+.DS_Store
